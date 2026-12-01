@@ -85,6 +85,31 @@ def _estimate_downbeat_offset(onset_env: np.ndarray, beat_frames: np.ndarray, be
     return int(np.argmax(a = phase_scores))
 
 
+
+
+"""
+REFACTORING NOTES (STOP HERE):
+python
+# Inside your slice_loop(...) signature:
+def slice_loop(
+    audio: np.ndarray,
+    sample_rate: int,
+    bars: int = 8,
+    apply_micro_fade: bool = True,
+    micro_fade_ms: float = 3.0,
+) -> np.ndarray:
+    # ... existing BPM detection, grid lock, and slicing logic ...
+    loop_slice = audio[start_idx:end_idx]
+
+    return apply_edge_micro_fade(
+        loop_slice,
+        sample_rate=sample_rate,
+        apply_fade=apply_micro_fade,
+        fade_ms=micro_fade_ms,
+    )
+"""
+
+
 def extract_clean_loop(
     audio: np.ndarray,
     sr: int,
@@ -197,6 +222,87 @@ def extract_clean_loop(
         start_time_sec = round(number = clean_start / sr, ndigits = 4),
         end_time_sec = round(number = clean_end / sr, ndigits = 4),
     )
+
+
+def apply_edge_micro_fade(
+    audio: np.ndarray,
+    sample_rate: int,
+    apply_fade: bool = True,
+    fade_ms: float = 3.0,
+) -> np.ndarray:
+    """Applies a symmetric cosine (S-curve) micro-fade to the start and end edges
+    of an audio loop to eliminate seam-wrap clicks and pops.
+
+    Supports both 1D mono arrays of shape ``(samples,)`` and 2D multi-channel
+    arrays of shape ``(samples, channels)`` (e.g., stereo). Always returns a
+    new array without mutating the input in place.
+
+    Args:
+        audio: Input audio signal as a floating-point NumPy array.
+        sample_rate: Sample rate of the audio in Hz (e.g., 44100).
+        apply_fade: If False, returns an unmodified copy of ``audio``.
+            Defaults to True.
+        fade_ms: Duration of the fade-in and fade-out in milliseconds.
+            Values between 2.0 ms and 5.0 ms eliminate clicks while preserving
+            beat-1 transients. Defaults to 3.0.
+
+    Returns:
+        A NumPy array with the same shape and dtype as ``audio``, with smooth
+        zero-anchored edges when ``apply_fade`` is True.
+
+    Raises:
+        ValueError: If ``audio`` is not 1D or 2D, ``sample_rate <= 0``, or
+            ``fade_ms < 0``.
+    """
+
+    # Key Design Details
+
+    # • Mono & Stereo Broadcasting: Checking faded.ndim == 2 reshapes the 1D fade envelope (fade_samples,) into (fade_samples, 1) so NumPy automatically multiplies both Left and Right (or any N) channels simultaneously.
+    # • Cosine S-Curve Envelope: Unlike a linear ramp (which has a sharp corner where the slope changes), \(0.5 \cdot (1 - \cos(\theta))\) starts and ends with a flat zero derivative, preventing subtle high-frequency artifacts on sub-bass transients.
+    # • Dtype & Immutability Safety: Copies the buffer before modifying and casts back to audio.dtype (so float32 buffers stay float32 instead of silently upcasting to float64).
+    # • Short-Clip Guardrail: Clamps fade_samples to num_samples // 2 so even tiny test slices won't crash or overlap their fade regions.
+
+    if audio.ndim not in (1, 2):
+        raise ValueError(
+            f"Expected 1D (mono) or 2D (multi-channel) audio array, got shape {audio.shape}."
+        )
+    if sample_rate <= 0:
+        raise ValueError(f"sample_rate must be positive, got {sample_rate}.")
+    if fade_ms < 0:
+        raise ValueError(f"fade_ms must be non-negative, got {fade_ms}.")
+
+    # Always work on a copy to prevent unexpected side effects on caller buffers
+    faded = audio.copy()
+
+    if not apply_fade or fade_ms == 0.0 or faded.shape[0] == 0:
+        return faded
+
+    num_samples = faded.shape[0]
+    fade_samples = int(round((fade_ms / 1000.0) * sample_rate))
+
+    # Clamp fade length so fade-in and fade-out never overlap on very short clips
+    fade_samples = min(fade_samples, num_samples // 2)
+    if fade_samples < 2:
+        return faded
+
+    # Generate a half-cosine S-curve: smoothly ramps from 0.0 -> 1.0
+    # Using (1 - cos(theta)) / 2 guarantees zero slope at both ends
+    phase = np.linspace(0.0, np.pi, fade_samples, dtype=np.float64)
+    fade_in = 0.5 * (1.0 - np.cos(phase))
+    fade_out = fade_in[::-1]
+
+    # Reshape envelope for broadcasting across channels if audio is 2D: (N,) -> (N, 1)
+    if faded.ndim == 2:
+        fade_in = fade_in[:, np.newaxis]
+        fade_out = fade_out[:, np.newaxis]
+
+    # Preserve original floating-point precision (e.g., float32 vs float64)
+    orig_dtype = faded.dtype
+    faded[:fade_samples] = (faded[:fade_samples] * fade_in).astype(orig_dtype)
+    faded[-fade_samples:] = (faded[-fade_samples:] * fade_out).astype(orig_dtype)
+
+    return faded
+
 
 
 if __name__ == "__main__":

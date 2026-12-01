@@ -111,6 +111,29 @@ def benchmark_loop_extraction(filepath: Path, bars: int = 8) -> None:
 # 1. A uv-style terminal spinner (using only Python's built-in threading, sys, and time—zero extra dependencies).
 # 2. A fade_ms micro-crossfade / edge-taper (e.g., a 3–5 ms cosine fade-in/out on the sliced loop) so even dense stereo tracks have a 0.000000 seam wrap delta and zero chance of a click.
 
+# These metrics show a side-by-side performance and accuracy benchmark comparing two ways of extracting an 8-bar audio loop from Michael Jackson's "Wanna Be Startin' Somethin'": running the analysis at the file's native 44,100 Hz sample rate versus downsampling to a fast 22,050 Hz rate before slicing at the native 44,100 Hz rate.
+
+# 1. Speed & Efficiency
+
+# • Execution Time (4984.8 ms vs 1977.3 ms): Total wall-clock time to load, analyze the beat grid, and slice the audio. Downsampling cut processing time from ~5 seconds to under 2 seconds.
+# • Speedup Factor (2.52x faster): The ratio showing that the 22,050 Hz analysis pipeline ran more than two-and-a-half times faster than the native pass.
+
+# 2. Rhythm & Tempo Accuracy
+
+# • Detected BPM (123.05 vs 123.05): The estimated tempo of the track in beats per minute.
+# • BPM Difference (0.00 BPM): Confirms that halving the sample rate for analysis caused zero drift in tempo detection.
+
+# 3. Loop Boundaries & Alignment
+
+# • Start Time / End Time (sec): The exact timestamps in the full track where the 8-bar loop begins (~1:42.06) and ends (~1:57.78).
+# • Loop Length (693250 vs 693251 samples): The total number of audio samples in the exported 44.1 kHz loop (~15.72 seconds). The 1-sample difference is caused by snapping the end cut to the nearest zero-crossing point to avoid clicks.
+# • Start / End Cut Drift (510 / 511 samples, or ~11.6 ms): How far the loop boundaries shifted between the two runs. Because onset detection frames are slightly coarser at 22,050 Hz, the downbeat grid shifted by roughly 11.6 milliseconds—a tiny fraction of a beat that preserves the loop's internal length and groove.
+
+# 4. Audio Seam Quality
+
+# • Seam Wrap Delta (0.502365 vs 0.594864): Measures the amplitude jump (discontinuity) between the very last sample of the loop and the very first sample when it wraps back around. An ideal value is 0.0 (silent/smooth transition); higher numbers indicate a sharper jump in waveform level that could produce an audible click if not smoothed with a micro-fade.
+# Would you like to:
+# • Inspect why the Seam Wrap Delta is around 0.50–0.59 (for example, checking stereo channel zero-crossing alignment or micro-fade placement)
 
 
 if __name__ == "__main__":
