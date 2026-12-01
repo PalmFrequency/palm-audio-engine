@@ -90,6 +90,41 @@ def load_and_slice_audio(
     return data, sample_rate
 
 
+
+def load_audio(
+    file_path: str | Path,
+    mono: bool = True,
+) -> tuple[np.ndarray, int]:
+    """
+    Convenience wrapper to load an entire audio file into a float32 NumPy array.
+    Returns (samples, sample_rate) where samples has shape (frames,) if mono=True
+    or (frames, channels) if mono=False.
+    """
+    return load_and_slice_audio(
+        file_path = file_path,
+        start_sec = 0.0,
+        end_sec = None,
+        mono = mono,
+    )
+
+
+
+def save_audio(
+    file_path: str | Path,
+    audio: np.ndarray,
+    sr: int,
+    subtype: str = "PCM_24",
+) -> Path:
+    """
+    Writes a 1D (frames,) or 2D (frames, channels) NumPy audio array to disk.
+    Defaults to 24-bit PCM WAV, ideal for dropping directly into Ableton Live.
+    """
+    out_path = Path(file_path)
+    out_path.parent.mkdir(parents = True, exist_ok = True)
+    sf.write(file = out_path, data = audio, samplerate = sr, subtype = subtype)
+    return out_path
+
+
 if __name__ == "__main__":
     import time
 
@@ -101,7 +136,7 @@ if __name__ == "__main__":
         # Optional Benchmark (seek + partial read. Note: There is no warm-up pass, 
         # so the first read may be slower due to OS disk caching.
         t0: float = time.perf_counter()
-        samples_2, sr_2 = load_and_slice_audio(
+        samples, sr = load_and_slice_audio(
             file_path = chosen_file, 
             start_sec = start_time, 
             end_sec = end_time
@@ -110,7 +145,7 @@ if __name__ == "__main__":
         ms_elapsed: float = (t1 - t0) * 1000
 
         print(f"File: {chosen_file.name}")
-        print(f"Sample Rate: {sr_2} Hz | Shape: {samples_2.shape} | Dtype: {samples_2.dtype}")
+        print(f"Sample Rate: {sr} Hz | Shape: {samples.shape} | Dtype: {samples.dtype}")
         print(f"load_and_slice_audio  (Seek Read): {ms_elapsed:.3f} ms")
     else:
         print("No file selected.")
