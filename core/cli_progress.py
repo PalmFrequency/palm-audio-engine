@@ -4,6 +4,7 @@ import sys
 import threading
 import time
 from types import TracebackType
+from typing import Self
 
 
 class TerminalSpinner:
@@ -32,7 +33,7 @@ class TerminalSpinner:
             frame_idx += 1
             self._stop_event.wait(timeout = self.interval_sec)
 
-    def __enter__(self) -> TerminalSpinner:
+    def __enter__(self) -> Self:
         self._start_time = time.perf_counter()
         self._stop_event.clear()
         self._thread = threading.Thread(target = self._animate, daemon = True)

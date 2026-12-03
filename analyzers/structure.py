@@ -7,6 +7,74 @@ from typing import Any
 import librosa
 import numpy as np
 
+# Need to focus this for a genre first
+# Need to describe workflow/recipe
+
+
+# Input track
+# Analysis mode
+# Specify length in bars
+# Scan entire track and identify every potential start point for a loop
+# Quantify the energy and balance (starts and  ends on similar note and volume) properties across the clip.
+
+
+# Core Elements of a Strong Loop
+
+# • Groove and Pocket: A loop needs forward motion and rhythmic interplay rather than just clean sounds. Off-beat basslines, swung hats, and micro-timing variations lock into the four-on-the-floor kick.
+# • Clean Loop Seams: Cuts should align cleanly with zero-crossings or use subtle micro-fades so the loop repeats without clicks, pops, or abrupt transient clipping.
+# • Sub-Genre Fit: Afro house favors organic movement and percussion interplay, tech house leans on punch and repetition, and melodic or deep styles need harmonic space.
+# • Frequency & Space Balance: Keep low-end elements focused and mono-compatible below 120 Hz, and leave mid-range and stereo space open so vocals, chords, or leads do not clash.
+# • Subtle Variation: Small changes in velocity, filter movement, or turnaround hits at the end of a 4- or 8-bar cycle keep a repeating loop hypnotic rather than static.
+# For more production workflows, Loopmasters covers sidechaining, stereo width, and bus compression, while Born To Produce breaks down foundational bass and drum groove building.
+# This walkthrough demonstrates turning a house loop into a fuller groove using filter automation, reverb, and kick sidechaining:
+
+# Different house sub-genres prioritize distinct rhythmic pockets, sound palettes, and arrangement densities to make a loop work.
+
+# House Loop Variations by Sub-Genre
+
+
+# Sub-Genre Groove & Swing Low-End & Kick Top-End & Texture Loop Length & Evolution
+# Deep House Moderate to heavy 16th-note swing (55%–62%) for a laid-back, hypnotic pocket Warm, rounded sub-bass; soft-transient, muffled kick Lush, filtered 7th/9th chord stabs, dusty vinyl crackle, subtle shaker loops 8 to 16 bars; relies on slow filter sweeps and chord turnaround variations
+# Progressive House Straight or very light swing; driving, forward-leaning momentum Rolling, sidechained mid-bass layered over a clean sub and punchy kick Wide stereo arps, atmospheric pads, crisp off-beat open hats 16 to 32 bars; built for gradual tension, automation, and layering
+# Tech House Tight, syncopated 16th-note bounce with heavy micro-timing on percussion Short, punchy kick; percussive, resonant basslines acting as a lead hook Minimalist, dry hats, vocal chops, and snappy rimshots or claps 4 to 8 bars; relies on tight call-and-response and bar-4/8 drum fills
+# Classic / Chicago House Raw, machine-driven swing (MPC or TR-909 style) with loose human feel Boomy 909 kick; bouncy, melodic FM or organ-style basslines Bright, raw 909 hats, piano riffs, and soulful disco-sampled stabs 4 to 8 bars; energetic repetition with abrupt muting or drum dropouts
+# Afro House Polyrhythmic 3-over-2 syncopation and organic, unquantized percussion Deep, sustained sub-bass; warm, round kick with less high-end click Shakers, congas, djembes, wooden marimbas, and chant-style vocal loops 8 to 16 bars; driven by interlocking percussion layers rather than synths
+# Minimal / Microhouse Subtle, glitchy micro-grooves with off-grid ghost hits and extreme space Deep, clean sine-wave sub; tight, clicky low-end kick Tiny percussive clicks, foley textures, short reverb tails, sparse stabs 8 to 16 bars; focuses on tiny timbral shifts and negative space
+# Melodic House Smooth, steady pulse with gentle syncopation in the mid-range Sustained, warm bass notes following emotional chord progressions Emotive synth leads, organic plucks, airy pads, and soft top percussion 16 bars; structured around harmonic movement and subtle counter-melodies
+
+
+# Key Takeaways for Loop Design
+
+# • Layer Density: Minimal and Deep loops thrive on discrete, uncluttered layers where every hit has room to breathe, whereas Progressive and Afro loops rely on interlocking rhythmic or harmonic textures.
+# • Boundary Behavior: Short, punchy genres (Tech, Classic) can loop seamlessly at 4 bars with a simple snare/hat turnaround, while harmonic genres (Deep, Progressive, Melodic) usually need 8 to 16 bars so chord voicings or filter movements resolve naturally.
+# Would you like to dive deeper into:
+# • Drum programming patterns (exact 16th-note placements for a specific sub-genre)
+# • Loop slicing & extraction rules (how bar length and transient alignment shift across these styles)
+# • Ableton Live rack setups for quick sub-genre sketching
+
+# Techno loops shift the focus from soulful swing and chord progressions to relentless mechanical drive, timbral tension, and low-end rumble.
+
+# Techno Loop Variations by Sub-Genre
+
+
+# Sub-Genre Groove & Rhythm Low-End & Kick Top-End & Texture Loop Length & Evolution
+# Minimal / Dub Techno Sparse, hypnotic 16th-note pulse with subtle polyrhythmic ghost hits Deep, clean sine-wave sub; soft, rounded kick with minimal click Filtered minor chord stabs soaked in tape delay, vinyl hiss, crisp micro-hats 8 to 16 bars; driven by slow delay feedback, filter modulation, and negative space
+# Melodic Techno Driving, straight 16th-note momentum with occasional syncopated percussion Rolling, sustained sub-bass; punchy, mid-focused kick with clean separation Wide stereo arpeggios, emotive saw/FM leads, atmospheric pads, crisp off-beat hats 16 to 32 bars; structured around harmonic builds, filter sweeps, and melodic resolution
+# Peak-Time / Driving Techno Relentless, quantized straight 16th-note grid built for maximum forward energy Heavy, distorted 909 kick paired with a sidechained, low-passed reverb rumble Aggressive synth stabs, metallic percussion, white noise sweeps, sharp ride cymbals 4 to 8 bars; relies on call-and-response synth hooks and bar-4/8 snare rolls
+# Hypnotic / Raw Techno Polyrhythmic, interlocking 3-over-4 or 5-over-4 sequencer patterns Tight, punchy kick; dark, modulated low-mid bass pulse rather than a melodic bassline Atmo-drones, resonant modular bleeps, gritty drum machine hats, subtle industrial noise 4 to 8 bars; repetitive by design, evolving via tiny parameter tweaks (decay, FM, cutoff)
+# Hard / Industrial Techno Fast, aggressive, straight-ahead propulsion with heavy off-beat accenting Overdriven, clipped kick with massive sub-tail and heavy distortion Metallic clangs, screeches, bit-crushed textures, harsh ride patterns, distorted claps 4 to 8 bars; high-intensity repetition punctuated by abrupt dropouts and impact hits
+# Detroit Techno Soulful, machine-funk syncopation with loose, unquantized drum machine feel Warm, punchy 909 kick; melodic, funky analog synth basslines Lush sci-fi string pads, bright 909 open hats, jazzy chord stabs, crisp claps 8 to 16 bars; blends mechanical rhythm with expressive, human-played synth phrasing
+# Acid Techno Energetic, driving straight 16ths anchored by a squelchy, accented 303 pattern Punchy, mid-heavy kick; low-end space carved out to let the 303 resonance cut through Tweaked TB-303 basslines (cutoff, resonance, accent, slide), raw 909 rides and snares 4 to 8 bars; built around continuous real-time filter and envelope modulation
+
+
+# Key Takeaways for Techno Loop Design
+
+# • The "Rumble" Factor: Unlike house—which relies on distinct bass notes—many modern techno styles (Peak-Time, Hypnotic, Hard) generate their low-end groove by sending the kick through a short reverb, distortion, and low-pass filter to create a continuous, rolling sub-bass rumble.
+# • Timbral over Harmonic: Except for Melodic and Detroit styles, techno loops rarely rely on chord changes. Instead, a 4-bar loop stays engaging through subtle, continuous changes in filter cutoff, decay length, and saturation.
+# • Discrete Layering: Hypnotic and Dub techno thrive on minimal, distinct elements—often just a kick/rumble, one off-beat hat, a polyrhythmic percussion hit, and a single modulated synth voice—leaving massive room for reverb tails to breathe.
+# Would you like to explore:
+# How to build a techno kick-rumble chain in Ableton LivePolyrhythmic sequencer setups (3-over-4 or 5-over-4 patterns for hypnotic loops)Automated loop-slicing adjustments for handling kick-rumble tails without seam clicks
+
 
 @dataclass
 class LoopSliceResult:
@@ -191,7 +259,7 @@ def apply_edge_micro_fade(
         return faded
 
     num_samples: int = int(faded.shape[0])
-    raw_fade_samples: int = int(round((fade_ms / 1000.0) * sample_rate))
+    raw_fade_samples: int = round((fade_ms / 1000.0) * sample_rate)
 
     # Guardrail: Clamp fade length to half the clip so fade-in and fade-out never overlap
     fade_samples: int = min(raw_fade_samples, num_samples // 2)
@@ -365,12 +433,8 @@ def extract_clean_loop(
         start_bar_idx = 1 if max_start_bar_idx >= 1 else 0
 
     # Scale sample positions from work_sr back up to native sr
-    raw_start_sample: int = int(
-        round(number = float(downbeat_work_samples[start_bar_idx]) * sr_scale)
-    )
-    raw_end_sample: int = int(
-        round(number = float(downbeat_work_samples[start_bar_idx + bars]) * sr_scale)
-    )
+    raw_start_sample: int = round(number = float(downbeat_work_samples[start_bar_idx]) * sr_scale)
+    raw_end_sample: int = round(number = float(downbeat_work_samples[start_bar_idx + bars]) * sr_scale)
 
     # 4. Snap cut points to nearest zero-crossings within a ~12 ms search window
     snap_window: int = int(sr * 0.012)
@@ -449,7 +513,7 @@ if __name__ == "__main__":
             analysis_sr = 22050,
         )
 
-    rounded_clip_bpm: int = int(round(number = result.clip_bpm))
+    rounded_clip_bpm: int = round(number = result.clip_bpm)
     export_name: str = f"{filepath.stem}_{result.bars}bar_{rounded_clip_bpm}bpm.wav"
     export_path: Path = Path("exports") / export_name
     save_audio(file_path = export_path, audio = result.audio_slice, sr = sr)

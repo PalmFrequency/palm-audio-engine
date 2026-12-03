@@ -66,7 +66,7 @@ def load_and_slice_audio(
         if end_sec is not None:
             end_idx: int = min(max(start_idx, round(number = end_sec * sample_rate)), total_frames)
         else:
-            end_idx: int = total_frames
+            end_idx= total_frames
 
         frames_to_read: int = end_idx - start_idx
 

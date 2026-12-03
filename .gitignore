@@ -11,3 +11,10 @@ wheels/
 
 __marimo__/
 .vscode/
+exports/
+*.wav
+*.mp3
+*.aiff
+*.aif
+*.flac
+*.ogg

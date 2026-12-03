@@ -1,0 +1,245 @@
+"""Core data contracts for the exploratory loop scanner and extractor pipeline.
+
+Design Notes:
+    - Separation of Concerns: Keeping pure dataclasses isolated in `models.py`
+      prevents circular imports between DSP utilities, genre heuristics, the
+      scanner, and downstream consumers (e.g., Marimo notebooks, FastMCP tools,
+      or Ableton-OSC bridges).
+    - JSON Serialization Safety: `ScanReport` and all of its nested dataclasses
+      (`LoopCandidateReport`, `SeamMetrics`, `EnergyMetrics`, `KeyEstimate`,
+      `GenreScoreBreakdown`) contain only native Python primitives so
+      `dataclasses.asdict()` serializes cleanly to JSON without custom encoders.
+      Heavy NumPy arrays live exclusively in `TrackGrid` and `LoopSliceResult`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from typing import Any
+
+import numpy as np
+
+
+@dataclass
+class KeyEstimate:
+    """Estimated musical key, Camelot DJ notation, and tonal confidence.
+
+    Attributes:
+        key: Standard Western musical key string (e.g., `"G# minor"`, `"C major"`),
+            or `"Unknown"` if the signal is silent or constant.
+        camelot: Camelot Wheel code for harmonic DJ mixing (e.g., `"1A"`, `"8B"`),
+            or `"--"` if unknown.
+        confidence: Pearson correlation coefficient (`0.0` to `1.0`) between the
+            audio's mean 12-bin chroma vector and the best-fitting Krumhansl-Schmuckler
+            tonal profile. Negative correlations are clamped to `0.0`.
+        is_tonal: `True` if `confidence` meets or exceeds the tonality threshold
+            (default `0.55`). `False` flags a mostly percussive, noise-heavy, or
+            atonal segment (e.g., a drum-only Tech House intro) that can be mixed
+            freely across keys.
+    """
+
+    key: str
+    camelot: str
+    confidence: float
+    is_tonal: bool
+
+
+@dataclass
+class TrackGrid:
+    """Global rhythmic and harmonic analysis extracted once per track or slice.
+
+    Attributes:
+        detected_bpm: Global tempo estimate across the analyzed region reported
+            by `librosa.beat.beat_track`, rounded to 2 decimal places.
+        downbeat_confidence: Heuristic confidence score (`0.0` to `1.0`) measuring
+            how clearly Beat 1 stands out above the 2nd-strongest beat phase.
+            Values below ~0.15 warn of ambiguous downbeats (e.g., loud claps on
+            beats 2 & 4 or long beatless breakdowns).
+        downbeat_samples_native: 1D integer array of Beat 1 sample indices mapped
+            back to the *global* native sample rate of the original audio file.
+        detected_key: `KeyEstimate` computed across the entire analyzed region.
+            Serves as the authoritative harmonic anchor when individual short
+            clips are ambiguous.
+        chroma_cqt: Precomputed 2D Constant-Q chromagram of shape `(12, frames)`
+            at `work_sr`. Cached here so `scanner.py` can slice local clip keys
+            in microseconds without recomputing CQT per candidate.
+        work_sr: Sample rate (Hz) used for the cached `chroma_cqt` and beat grid
+            (typically `22050` for ~2.5x faster analysis).
+        slice_start_sample: Global starting sample index of the analyzed region.
+        slice_end_sample: Global ending sample index of the analyzed region.
+        excluded_tail_sec: Duration in seconds of leftover audio *after* the final
+            detected downbeat that cannot form a complete musical bar.
+        sample_rate: Native sample rate of the original audio in Hz (e.g., `44100`).
+    """
+
+    detected_bpm: float
+    downbeat_confidence: float
+    downbeat_samples_native: np.ndarray
+    detected_key: KeyEstimate
+    chroma_cqt: np.ndarray
+    work_sr: int
+    slice_start_sample: int
+    slice_end_sample: int
+    excluded_tail_sec: float
+    sample_rate: int
+
+
+@dataclass
+class SeamMetrics:
+    """Quantifies loop boundary cleanliness and wrap-around continuity.
+
+    Attributes:
+        start_offset_ms: Absolute distance (ms) between the ideal rhythmic
+            downbeat and the snapped zero-crossing at the loop start.
+        end_offset_ms: Absolute distance (ms) between the ideal rhythmic
+            downbeat and the snapped zero-crossing at the loop end.
+        wrap_amplitude_jump: Worst-case absolute amplitude step across all audio
+            channels when wrapping from the final sample back to the first sample
+            (`max(|end - start|)`). Higher values indicate higher click/pop risk.
+        harmonic_continuity: Cosine similarity (`0.0` to `1.0`) between the mean
+            12-bin chroma vector of the first 0.5s and last 0.5s of the loop.
+            Values near `1.0` suggest smooth harmonic wrap-around.
+        recommended_fade_ms: Suggested symmetric cosine micro-fade duration (ms)
+            scaled to `wrap_amplitude_jump` severity (`1.5`, `3.0`, or `5.0` ms).
+    """
+
+    start_offset_ms: float
+    end_offset_ms: float
+    wrap_amplitude_jump: float
+    harmonic_continuity: float
+    recommended_fade_ms: float
+
+
+@dataclass
+class EnergyMetrics:
+    """Quantifies loudness, transient punch, low-end weight, and rhythmic busyness.
+
+    Attributes:
+        rms_db: Root-Mean-Square loudness in decibels relative to full scale (dBFS).
+        crest_factor_db: Peak-to-RMS ratio in dB (`20 * log10(peak / rms)`),
+            quantifying dynamic transient "punch" vs. heavy limiting.
+        sub_bass_ratio: Fraction (`0.0` to `1.0`) of total STFT power concentrated
+            at or below 120 Hz (standard club subwoofer crossover boundary).
+        spectral_centroid_hz: Mean spectral "center of mass" in Hz; standard MIR
+            proxy for perceived brightness.
+        onset_density: Average detected percussive transients per second.
+    """
+
+    rms_db: float
+    crest_factor_db: float
+    sub_bass_ratio: float
+    spectral_centroid_hz: float
+    onset_density: float
+
+
+@dataclass
+class GenreScoreBreakdown:
+    """Transparent, rule-based compatibility breakdown for a single sub-genre (0-100).
+
+    Exposes every individual DSP component score alongside the weighted composite
+    score so producers, students, and DSP engineers can audit *why* a loop scored
+    high or low for a given style.
+
+    Attributes:
+        overall_score: Weighted composite score (`0.0` to `100.0`).
+        bpm_score: Fit against the sub-genre's tempo window (`0.0` to `100.0`).
+        bar_length_score: Fit against typical phrase length (`0.0` to `100.0`).
+        sub_bass_score: Fit against target <=120 Hz energy ratio (`0.0` to `100.0`).
+        brightness_score: Fit against target spectral centroid (`0.0` to `100.0`).
+        rhythmic_density_score: Fit against target onset density (`0.0` to `100.0`).
+    """
+
+    overall_score: float
+    bpm_score: float
+    bar_length_score: float
+    sub_bass_score: float
+    brightness_score: float
+    rhythmic_density_score: float
+
+
+@dataclass
+class LoopCandidateReport:
+    """Complete exploratory analysis for a single candidate N-bar loop window.
+
+    Attributes:
+        bar_index: Zero-based downbeat index within the analyzed slice.
+        bars: Length of the loop in musical bars (e.g., `4`, `8`, or `16`).
+        start_sample: Exact global sample index in native `sr` where the loop begins.
+        end_sample: Exact global sample index in native `sr` where the loop ends.
+        start_time_sec: Global start timestamp in seconds, rounded to 4 decimals.
+        end_time_sec: Global end timestamp in seconds, rounded to 4 decimals.
+        clip_bpm: Exact tempo derived from the loop's final sample duration
+            (matches Ableton Live's Auto-Warp Seg. BPM).
+        clip_key: Local `KeyEstimate` sliced from the cached `TrackGrid.chroma_cqt`.
+            Interpret alongside `metadata["detected_key"]` and `clip_key.is_tonal`.
+        overall_score: Composite loop quality score (`0.0` to `100.0`).
+        seam: Detailed `SeamMetrics` for boundary quality.
+        energy: Detailed `EnergyMetrics` for loudness, punch, and density.
+        genre_fit: Mapping of sub-genre keys to transparent `GenreScoreBreakdown`.
+        rank: 1-based rank ordered by `overall_score` descending (`1` = best).
+    """
+
+    bar_index: int
+    bars: int
+    start_sample: int
+    end_sample: int
+    start_time_sec: float
+    end_time_sec: float
+    clip_bpm: float
+    clip_key: KeyEstimate
+    overall_score: float
+    seam: SeamMetrics
+    energy: EnergyMetrics
+    genre_fit: dict[str, GenreScoreBreakdown]
+    rank: int = 0
+
+
+@dataclass
+class ScanReport:
+    """Top-level JSON-serializable report for an entire waveform or slice scan.
+
+    Attributes:
+        metadata: Global scan parameters, tempo, `detected_key`, `downbeat_confidence`,
+            `excluded_tail_sec`, and candidate counts.
+        candidates: Ordered list of `LoopCandidateReport` objects.
+    """
+
+    metadata: dict[str, Any]
+    candidates: list[LoopCandidateReport]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Recursively converts the report and all nested dataclasses to a JSON-ready dict."""
+        return {
+            "metadata": self.metadata,
+            "candidates": [asdict(candidate) for candidate in self.candidates],
+        }
+
+
+@dataclass
+class LoopSliceResult:
+    """Extracted audio buffer and rhythmic/harmonic metadata for a finalized loop.
+
+    Attributes:
+        audio_slice: Sliced waveform array: `(frames,)` for mono or
+            `(frames, channels)` for stereo/multi-channel audio.
+        detected_bpm: Global tempo estimate across the analyzed source audio.
+        clip_bpm: Exact tempo calculated from the sliced loop's sample duration.
+        detected_key: Global musical key string + Camelot code (e.g., `"G# minor (1A)"`).
+        clip_key: Local clip key string + Camelot code, or `"Atonal / Percussive"`.
+        bars: Requested loop length in musical bars.
+        start_sample: Global sample index in original audio where the loop starts.
+        end_sample: Global sample index in original audio where the loop ends.
+        start_time_sec: Global start timestamp in seconds.
+        end_time_sec: Global end timestamp in seconds.
+    """
+
+    audio_slice: np.ndarray
+    detected_bpm: float
+    clip_bpm: float
+    detected_key: str
+    clip_key: str
+    bars: int
+    start_sample: int
+    end_sample: int
+    start_time_sec: float
+    end_time_sec: float
