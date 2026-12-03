@@ -18,3 +18,7 @@ exports/
 *.aif
 *.flac
 *.ogg
+
+*.tar.gz
+*.rar
+*.zip

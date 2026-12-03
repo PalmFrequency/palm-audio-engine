@@ -1,8 +1,9 @@
 from pathlib import Path
-from tkinter import Tk, filedialog
 
 import numpy as np
 import soundfile as sf
+
+from core.file_dialog import pick_audio_file
 
 # To run this module standalone, use the following command from your project root:
 
@@ -27,19 +28,6 @@ import soundfile as sf
 # • What it would look like in stereo: If you passed mono=False, the shape would be a 
 #   2D tuple: (441000, 2), representing 441,000 rows (time frames) by 2 columns (left and right 
 #   audio channels).
-
-
-def select_audio_file() -> Path | None:
-    """Opens a native, cross-platform file dialog to pick an audio file."""
-    root = Tk()
-    root.withdraw()
-    root.attributes("-topmost", True) # Keep the file dialog on top of other windows
-    file_path: str = filedialog.askopenfilename(
-        title="Select Audio File",
-        filetypes=[("Audio Files", "*.wav *.mp3 *.aiff *.aif"), ("All Files", "*.*")],
-    )
-    root.destroy()
-    return Path(file_path) if file_path else None
 
 
 def load_and_slice_audio(
@@ -128,7 +116,7 @@ def save_audio(
 if __name__ == "__main__":
     import time
 
-    chosen_file: Path | None = select_audio_file()
+    chosen_file: Path | None = pick_audio_file()
     if chosen_file:
         start_time = 0.0
         end_time = 10.0

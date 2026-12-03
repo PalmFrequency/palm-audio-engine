@@ -23,8 +23,9 @@ from typing import Any
 
 import numpy as np
 
-from core.audio_io import load_audio, save_audio, select_audio_file
+from core.audio_io import load_audio, save_audio
 from core.cli_progress import TerminalSpinner
+from core.file_dialog import pick_audio_file
 from loop_scanner.dsp_utils import apply_edge_micro_fade
 from loop_scanner.models import LoopCandidateReport, LoopSliceResult, ScanReport
 from loop_scanner.scanner import scan_loop_candidates
@@ -152,7 +153,7 @@ def print_cli_summary(report: ScanReport, top_n: int = 10) -> None:
 
 if __name__ == "__main__":
     # --- User-Configurable Scan Parameters ---
-    target_bars: int = 8
+    target_bars: int = 4
     stride_bars: int = 1                # 1 = exhaustive every-bar; 4 = 4-bar phrases
     slice_start_sec: float = 0.0        # Start of analyzed window in seconds
     slice_end_sec: float | None = None  # None = scan through end of track
@@ -160,7 +161,7 @@ if __name__ == "__main__":
     top_n_display: int = 10             # Rows printed in terminal summary table
 
     filepath: Path | None = (
-        Path(sys.argv[1]) if len(sys.argv) > 1 else select_audio_file()
+        Path(sys.argv[1]) if len(sys.argv) > 1 else pick_audio_file()
     )
     if not filepath:
         print("No file selected.")
@@ -171,8 +172,16 @@ if __name__ == "__main__":
     with TerminalSpinner(message=f"Loading '{filepath.name}'"):
         y, sr = load_audio(file_path=filepath, mono=False)
 
+    # Run loop candidate scanning inside a context-managed TerminalSpinner.
+    # Passing `spinner.update` injects a thread-safe `(current, total) -> None`
+    # callback into `scan_loop_candidates()`:
+    #   - Phase 1 (Beat/Downbeat detection): Displays elapsed timer `[0.8s]`.
+    #   - Phase 2 (Candidate scoring loop): Transitions to `45.0% (90/200) [2.1s]`.
+    #   - Exit: Replaces the line with `✓ Scanning all 8-bar candidates (4.35s)`.
     report: ScanReport
-    with TerminalSpinner(message=f"Scanning all {target_bars}-bar candidates"):
+    with TerminalSpinner(
+        message=f"Scanning all {target_bars}-bar candidates"
+    ) as spinner:
         report = scan_loop_candidates(
             audio=y,
             sr=sr,
@@ -182,7 +191,9 @@ if __name__ == "__main__":
             slice_start_sec=slice_start_sec,
             slice_end_sec=slice_end_sec,
             sort_by=sort_by,
+            on_progress=spinner.update,
         )
+
 
     # 1. Print immediate terminal feedback.
     print_cli_summary(report=report, top_n=top_n_display)

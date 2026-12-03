@@ -18,6 +18,7 @@ References:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
@@ -315,6 +316,7 @@ def scan_loop_candidates(
     slice_end_sec: float | None = None,
     beats_per_bar: int = 4,
     sort_by: str = "score",
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> ScanReport:
     """Exhaustively scans all complete N-bar windows in the track or specified slice.
 
@@ -329,6 +331,12 @@ def scan_loop_candidates(
         slice_end_sec: Optional end time in seconds. Defaults to `None` (full track).
         beats_per_bar: Time signature numerator. Defaults to `4`.
         sort_by: Output ordering: `"score"` (best first) or `"bar"` (chronological).
+        on_progress: Optional progress hook called as `on_progress(current, total)`
+            at the start of candidate evaluation (`current=0`) and after each
+            candidate window finishes (`current=1..total`). Allows CLI spinners,
+            notebook progress bars, or UI frontends to display completion
+            percentages without coupling DSP code to a UI framework. Defaults to
+            `None`.
 
     Returns:
         A JSON-serializable `ScanReport` containing metadata and all scored candidates.
@@ -362,91 +370,98 @@ def scan_loop_candidates(
             f"(only {len(downbeats)} downbeats detected)."
         )
 
+    # Pre-build candidate bar indices so total work is known before scoring begins.
+    candidate_starts: list[int] = list(range(0, max_start_idx + 1, stride_bars))
+    total_candidates: int = len(candidate_starts)
+    if on_progress is not None:
+        on_progress(0, total_candidates)
+
     # Search +/- 12 ms around each ideal downbeat for a clean zero-crossing.
     snap_window: int = int(sr * 0.012)
     candidates: list[LoopCandidateReport] = []
 
     # Stage 2: Slide across every valid starting bar without copying stereo audio.
-    for bar_idx in range(0, max_start_idx + 1, stride_bars):
-        raw_start: int = int(downbeats[bar_idx])
-        raw_end: int = int(downbeats[bar_idx + bars])
-
-        clean_start: int = find_nearest_zero_crossing(
-            audio=audio,
-            target_sample=raw_start,
-            search_window=snap_window,
-        )
-        clean_end: int = find_nearest_zero_crossing(
-            audio=audio,
-            target_sample=raw_end,
-            search_window=snap_window,
-        )
-        if clean_end <= clean_start:
-            continue
-
-        duration_sec: float = (clean_end - clean_start) / sr
-        clip_bpm: float = round((bars * beats_per_bar * 60.0) / duration_sec, 2)
-
-        seg_mono: np.ndarray = (
-            np.mean(a=audio[clean_start:clean_end], axis=1)
-            if audio.ndim > 1
-            else audio[clean_start:clean_end]
-        )
-
-        # Slice precomputed chroma_cqt in microseconds for local Clip Key.
-        local_start_work: int = round((clean_start - grid.slice_start_sample) * (grid.work_sr / sr))
-        local_end_work: int = round((clean_end - grid.slice_start_sample) * (grid.work_sr / sr))
-        f_start: int = int(librosa.samples_to_frames(local_start_work))
-        f_end: int = max(f_start + 1, int(librosa.samples_to_frames(local_end_work)))
-        clip_key: KeyEstimate = estimate_key_from_chroma(
-            chroma=grid.chroma_cqt[:, f_start:f_end]
-        )
-
-        seam: SeamMetrics = _compute_seam_metrics(
-            audio=audio,
-            sr=sr,
-            raw_start=raw_start,
-            raw_end=raw_end,
-            clean_start=clean_start,
-            clean_end=clean_end,
-        )
-        energy: EnergyMetrics = _compute_energy_metrics(segment_mono=seg_mono, sr=sr)
-        genre_fit = score_genre_fit(clip_bpm=clip_bpm, bars=bars, energy=energy)
-
-        # Composite overall score (0-100) v0.1 heuristic:
-        #   - 40% Energy (maps -30 dBFS..-6 dBFS linearly onto 0..100)
-        #   - 35% Seam quality (60% harmonic continuity + 40% low wrap-around jump)
-        #   - 25% Best sub-genre compatibility score
-        energy_norm: float = (
-            float(np.clip((energy.rms_db + 30.0) / 24.0, 0.0, 1.0)) * 100.0
-        )
-        seam_norm: float = (
-            seam.harmonic_continuity * 0.6
-            + max(0.0, 1.0 - seam.wrap_amplitude_jump * 5.0) * 0.4
-        ) * 100.0
-        best_genre_score: float = max(g.overall_score for g in genre_fit.values())
-
-        overall_score: float = round(
-            0.40 * energy_norm + 0.35 * seam_norm + 0.25 * best_genre_score,
-            1,
-        )
-
-        candidates.append(
-            LoopCandidateReport(
-                bar_index=bar_idx,
-                bars=bars,
-                start_sample=clean_start,
-                end_sample=clean_end,
-                start_time_sec=round(clean_start / sr, 4),
-                end_time_sec=round(clean_end / sr, 4),
-                clip_bpm=clip_bpm,
-                clip_key=clip_key,
-                overall_score=overall_score,
-                seam=seam,
-                energy=energy,
-                genre_fit=genre_fit,
+    for idx, bar_idx in enumerate(candidate_starts, start=1):
+        try:
+            raw_start: int = int(downbeats[bar_idx])
+            raw_end: int = int(downbeats[bar_idx + bars])
+            clean_start: int = find_nearest_zero_crossing(
+                audio=audio,
+                target_sample=raw_start,
+                search_window=snap_window,
             )
-        )
+            clean_end: int = find_nearest_zero_crossing(
+                audio=audio,
+                target_sample=raw_end,
+                search_window=snap_window,
+            )
+            if clean_end <= clean_start:
+                continue
+
+            duration_sec: float = (clean_end - clean_start) / sr
+            clip_bpm: float = round((bars * beats_per_bar * 60.0) / duration_sec, 2)
+            seg_mono: np.ndarray = (
+                np.mean(a=audio[clean_start:clean_end], axis=1)
+                if audio.ndim > 1
+                else audio[clean_start:clean_end]
+            )
+
+            # Slice precomputed chroma_cqt in microseconds for local Clip Key.
+            local_start_work: int = round((clean_start - grid.slice_start_sample) * (grid.work_sr / sr))
+            local_end_work: int = round((clean_end - grid.slice_start_sample) * (grid.work_sr / sr))
+            f_start: int = int(librosa.samples_to_frames(local_start_work))
+            f_end: int = max(f_start + 1, int(librosa.samples_to_frames(local_end_work)))
+            clip_key: KeyEstimate = estimate_key_from_chroma(
+            chroma=grid.chroma_cqt[:, f_start:f_end]
+            )
+            seam: SeamMetrics = _compute_seam_metrics(
+                audio=audio,
+                sr=sr,
+                raw_start=raw_start,
+                raw_end=raw_end,
+                clean_start=clean_start,
+                clean_end=clean_end,
+            )
+            energy: EnergyMetrics = _compute_energy_metrics(segment_mono=seg_mono, sr=sr)
+            genre_fit = score_genre_fit(clip_bpm=clip_bpm, bars=bars, energy=energy)
+
+            # Composite overall score (0-100) v0.1 heuristic:
+            #   - 40% Energy (maps -30 dBFS..-6 dBFS linearly onto 0..100)
+            #   - 35% Seam quality (60% harmonic continuity + 40% low wrap-around jump)
+            #   - 25% Best sub-genre compatibility score
+            energy_norm: float = (
+                float(np.clip((energy.rms_db + 30.0) / 24.0, 0.0, 1.0)) * 100.0
+            )
+            seam_norm: float = (
+                seam.harmonic_continuity * 0.6
+                + max(0.0, 1.0 - seam.wrap_amplitude_jump * 5.0) * 0.4
+            ) * 100.0
+            best_genre_score: float = max(g.overall_score for g in genre_fit.values())
+
+            overall_score: float = round(
+                0.40 * energy_norm + 0.35 * seam_norm + 0.25 * best_genre_score,
+                1,
+            )
+
+            candidates.append(
+                LoopCandidateReport(
+                    bar_index=bar_idx,
+                    bars=bars,
+                    start_sample=clean_start,
+                    end_sample=clean_end,
+                    start_time_sec=round(clean_start / sr, 4),
+                    end_time_sec=round(clean_end / sr, 4),
+                    clip_bpm=clip_bpm,
+                    clip_key=clip_key,
+                    overall_score=overall_score,
+                    seam=seam,
+                    energy=energy,
+                    genre_fit=genre_fit,
+                )
+            )
+        finally:
+            if on_progress is not None:
+                on_progress(idx, total_candidates)
 
     # Assign 1-based ranks by overall_score before applying requested output order.
     ranked: list[LoopCandidateReport] = sorted(
