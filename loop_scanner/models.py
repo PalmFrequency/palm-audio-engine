@@ -20,28 +20,53 @@ from typing import Any
 import numpy as np
 
 
-@dataclass
+@dataclass(frozen=True)
 class KeyEstimate:
-    """Estimated musical key, Camelot DJ notation, and tonal confidence.
+    """Structured musical key estimation and static music-theory metadata.
 
     Attributes:
-        key: Standard Western musical key string (e.g., `"G# minor"`, `"C major"`),
-            or `"Unknown"` if the signal is silent or constant.
-        camelot: Camelot Wheel code for harmonic DJ mixing (e.g., `"1A"`, `"8B"`),
-            or `"--"` if unknown.
-        confidence: Pearson correlation coefficient (`0.0` to `1.0`) between the
-            audio's mean 12-bin chroma vector and the best-fitting Krumhansl-Schmuckler
-            tonal profile. Negative correlations are clamped to `0.0`.
-        is_tonal: `True` if `confidence` meets or exceeds the tonality threshold
-            (default `0.55`). `False` flags a mostly percussive, noise-heavy, or
-            atonal segment (e.g., a drum-only Tech House intro) that can be mixed
-            freely across keys.
+        key: Combined key label (e.g., "F minor", or "Unknown" if atonal).
+        tonic: Home pitch class (e.g., "F", "C# / Db", or "Unknown").
+        mode: Scale quality ("major", "minor", or "Unknown").
+        camelot: DJ Camelot Wheel code for harmonic mixing (e.g., "4A", or "--").
+        confidence: Pearson correlation score in [0.0, 1.0] against the best
+            Krumhansl-Schmuckler tonal profile.
+        is_tonal: True if `confidence >= tonal_threshold`. False indicates a
+            percussive, atonal, or ambiguous segment.
+        scale_notes: Ordered 7-note scale degrees with transparent enharmonic
+            equivalents where applicable (e.g., "G# / Ab"). Empty if atonal.
+        scale_formula: Interval degree formula relative to the major scale
+            (e.g., "1 - 2 - b3 - 4 - 5 - b6 - b7" for Natural Minor).
+        key_signature: Standard circle-of-fifths sharp/flat count description
+            (including enharmonic equivalent signatures where relevant).
+        relative_key: Paired major/minor key sharing the exact same 7 notes.
+        parallel_key: Opposite mode sharing the exact same tonic root note.
+        diatonic_triads: Built-in 3-note chords for scale degrees 1 through 7,
+            annotated with Roman numeral function and quality.
+        diatonic_7ths: Built-in 4-note seventh chords for scale degrees 1 through 7.
+        sub_bass_hz: Fundamental frequency (Hz) of the tonic in Octave 1
+            (MIDI notes 24–35, assuming standard A4 = 440 Hz tuning) for
+            tuning kicks and sub-bass layers. `None` if atonal.
+        beginner_summary: Plain-English explanation of the key's home note,
+            enharmonic note spellings, and harmonic character.
     """
 
     key: str
     camelot: str
     confidence: float
     is_tonal: bool
+    tonic: str = "Unknown"
+    mode: str = "Unknown"
+    scale_notes: tuple[str, ...] = ()
+    scale_formula: str = ""
+    key_signature: str = ""
+    relative_key: str = ""
+    parallel_key: str = ""
+    diatonic_triads: tuple[str, ...] = ()
+    diatonic_7ths: tuple[str, ...] = ()
+    sub_bass_hz: float | None = None
+    beginner_summary: str = ""
+
 
 
 @dataclass

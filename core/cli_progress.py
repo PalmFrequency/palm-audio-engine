@@ -29,6 +29,7 @@ import sys
 import threading
 import time
 from types import TracebackType
+from typing import Self
 
 
 class TerminalSpinner:
@@ -143,7 +144,7 @@ class TerminalSpinner:
             # calls `_stop_event.set()`.
             self._stop_event.wait(self.interval_sec)
 
-    def __enter__(self) -> TerminalSpinner:
+    def __enter__(self) -> Self:
         """Starts the monotonic timer and spawns the background daemon thread.
 
         Setting `daemon=True` guarantees that if the main process terminates

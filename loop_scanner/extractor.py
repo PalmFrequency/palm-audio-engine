@@ -153,7 +153,7 @@ def print_cli_summary(report: ScanReport, top_n: int = 10) -> None:
 
 if __name__ == "__main__":
     # --- User-Configurable Scan Parameters ---
-    target_bars: int = 4
+    target_bars: int = 2
     stride_bars: int = 1                # 1 = exhaustive every-bar; 4 = 4-bar phrases
     slice_start_sec: float = 0.0        # Start of analyzed window in seconds
     slice_end_sec: float | None = None  # None = scan through end of track
