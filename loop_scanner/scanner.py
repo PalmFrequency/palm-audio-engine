@@ -2,12 +2,13 @@
 
 Architecture:
     - Stage 1 (`analyze_track_grid`): Runs ONCE per track or slice. Downmixes to
-      mono, optionally downsamples to `analysis_sr=22050`, tracks beats/downbeats,
-      and computes a single Constant-Q chromagram (`chroma_cqt`) for Detected Key
-      and fast per-clip key slicing.
+      mono, tracks beats/downbeats and Constant-Q chroma at fast `analysis_sr=22050`,
+      and precomputes full-spectrum 1D spectral power, centroid, and onset arrays
+      ONCE at native `sr` (Option B: zero spectral compromise, < 2 MB RAM).
     - Stage 2 (`scan_loop_candidates`): Slides an N-bar window across every valid
-      complete downbeat (never copying stereo buffers), computes seam, energy,
-      key, and sub-genre scores, and returns a JSON-serializable `ScanReport`.
+      complete downbeat without copying stereo buffers, slices precomputed feature
+      arrays in microseconds, builds a linear macro `harmonic_timeline`, and
+      returns a JSON-serializable `ScanReport`.
 
 References:
     - Ellis, D. P. W. (2007). "Beat Tracking by Dynamic Programming." *Journal of
@@ -48,8 +49,9 @@ def analyze_track_grid(
     slice_end_sec: float | None = None,
     beats_per_bar: int = 4,
     analysis_sr: int | None = 22050,
+    tonal_threshold: float = 0.55,
 ) -> TrackGrid:
-    """Computes tempo, global native downbeats, and cached chromagram for a slice.
+    """Computes tempo, downbeats, chromagram, and native-rate spectral frames once.
 
     Caveats:
         - Tempo Octave Errors: `librosa.beat.beat_track` can occasionally lock
@@ -57,22 +59,25 @@ def analyze_track_grid(
           ambient intros or heavily syncopated breaks. If `detected_bpm` looks
           halved/doubled, slice directly into a rhythmic section using
           `slice_start_sec` / `slice_end_sec`.
-        - Downsampling Accuracy: Analyzing at `22050 Hz` speeds up beat tracking
-          and CQT by ~2.5x while preserving all musical pitch/rhythm content up
-          to 11.025 kHz. Final zero-crossing snapping and audio slicing always
-          occur at full native `sr` (e.g., 44100/48000 Hz).
+        - Option B Hybrid Resolution: Beat tracking and `chroma_cqt` run at
+          `analysis_sr=22050` (~2.5x faster, full pitch accuracy up to 11 kHz),
+          while STFT power, spectral centroid, and onset detection run ONCE at
+          full native `sr` so high-frequency "air" (11–20 kHz) is never truncated.
 
     Args:
         audio: 1D `(frames,)` or 2D `(frames, channels)` floating-point array.
-        sr: Native sample rate of `audio` in Hz.
+        sr: Native sample rate of `audio` in Hz (e.g., `44100` or `48000`).
         slice_start_sec: Optional start time in seconds. Defaults to `0.0`.
         slice_end_sec: Optional end time in seconds. Defaults to `None` (end).
         beats_per_bar: Time signature numerator (default `4` for 4/4 time).
-        analysis_sr: Optional lower sample rate for faster analysis. Defaults to `22050`.
+        analysis_sr: Optional lower sample rate for beat tracking and CQT.
+            Pass `None` to run everything at native `sr`. Defaults to `22050`.
+        tonal_threshold: Minimum Pearson correlation to classify `detected_key`
+            as tonal rather than percussive/atonal. Defaults to `0.55`.
 
     Returns:
-        A `TrackGrid` containing global native downbeats, `detected_key`, and
-        cached `chroma_cqt`.
+        A `TrackGrid` containing global native downbeats, `detected_key`, cached
+        `chroma_cqt`, and precomputed 1D native-rate spectral/onset arrays.
 
     Raises:
         ValueError: If `slice_start_sec >= slice_end_sec` after clamping.
@@ -105,7 +110,7 @@ def analyze_track_grid(
         work_sr = sr
         sr_scale = 1.0
 
-    # 1. Compute percussive onset strength envelope and track quarter-note beats.
+    # 1. Beat tracking & downbeat alignment (at fast work_sr).
     onset_env: np.ndarray = librosa.onset.onset_strength(y=work_audio, sr=work_sr)
     tempo_result: np.ndarray | float
     beat_frames: np.ndarray
@@ -121,7 +126,6 @@ def analyze_track_grid(
         else float(tempo_result)
     )
 
-    # 2. Align quarter-note beats to Beat 1 downbeats and score phase confidence.
     phase: int
     confidence: float
     phase, confidence = estimate_downbeat_offset(
@@ -131,19 +135,48 @@ def analyze_track_grid(
     )
     downbeat_frames: np.ndarray = beat_frames[phase::beats_per_bar]
     downbeat_work_samples: np.ndarray = librosa.frames_to_samples(frames=downbeat_frames)
-
-    # 3. Map downbeats back to global native sample coordinates of the original file.
     downbeat_native: np.ndarray = (
         np.round(downbeat_work_samples * sr_scale).astype(int) + start_sample
     )
 
-    # 4. Compute Constant-Q chromagram ONCE for the entire analyzed region.
-    #    CQT uses logarithmically spaced frequency bins, giving much sharper
-    #    low-frequency pitch resolution for basslines than standard linear STFT.
+    # 2. Constant-Q chromagram for Global & Clip Key (at fast work_sr).
+    #    CQT uses logarithmically spaced bins for sharp low-end bass pitch resolution.
     chroma_cqt: np.ndarray = librosa.feature.chroma_cqt(y=work_audio, sr=work_sr)
-    detected_key: KeyEstimate = estimate_key_from_chroma(chroma=chroma_cqt)
+    detected_key: KeyEstimate = estimate_key_from_chroma(
+        chroma=chroma_cqt,
+        tonal_threshold=tonal_threshold,
+    )
 
-    # 5. Explicitly measure any leftover partial-bar tail at the end of the slice.
+    # 3. Option B: Precompute full-spectrum STFT, centroid, and onsets ONCE at native sr.
+    #    Collapsing the 2D STFT power matrix immediately into three 1D per-frame
+    #    arrays frees the 2D buffer right away (< 2 MB retained in RAM) while
+    #    preserving 100% full-spectrum native-rate accuracy.
+    native_hop: int = 512
+    n_fft: int = 2048
+    mag_native: np.ndarray = np.abs(
+        librosa.stft(y=mono, n_fft=n_fft, hop_length=native_hop)
+    )
+    freqs_native: np.ndarray = librosa.fft_frequencies(sr=sr, n_fft=n_fft)
+    power_native: np.ndarray = mag_native**2
+
+    # Total power and <= 120 Hz sub-bass power per STFT frame.
+    total_power_frames: np.ndarray = np.sum(power_native, axis=0)
+    sub_power_frames: np.ndarray = np.sum(
+        power_native[freqs_native <= 120.0, :], axis=0
+    )
+
+    # Spectral centroid (Hz) computed directly from the precomputed magnitude STFT.
+    centroid_frames: np.ndarray = librosa.feature.spectral_centroid(
+        S=mag_native, sr=sr
+    )[0]
+
+    # Global onset detection prevents quiet breakdowns from artificially boosting
+    # their noise floor to look percussively "busy" compared to full drops.
+    onset_frames_native: np.ndarray = librosa.onset.onset_detect(
+        y=mono, sr=sr, hop_length=native_hop
+    )
+
+    # 4. Explicitly measure any leftover partial-bar tail at the end of the slice.
     excluded_tail_sec: float = (
         round((end_sample - int(downbeat_native[-1])) / sr, 4)
         if len(downbeat_native) > 0
@@ -157,6 +190,11 @@ def analyze_track_grid(
         detected_key=detected_key,
         chroma_cqt=chroma_cqt,
         work_sr=work_sr,
+        total_power_frames=total_power_frames,
+        sub_power_frames=sub_power_frames,
+        centroid_frames=centroid_frames,
+        onset_frames_native=onset_frames_native,
+        native_hop_length=native_hop,
         slice_start_sample=start_sample,
         slice_end_sample=end_sample,
         excluded_tail_sec=max(0.0, excluded_tail_sec),
@@ -164,77 +202,79 @@ def analyze_track_grid(
     )
 
 
-def _compute_energy_metrics(segment_mono: np.ndarray, sr: int) -> EnergyMetrics:
-    """Computes loudness, punch, sub-bass weight, brightness, and onset density."""
+def _compute_energy_metrics_fast(
+    segment_mono: np.ndarray,
+    grid: TrackGrid,
+    clean_start: int,
+    clean_end: int,
+) -> EnergyMetrics:
+    """Computes loudness, punch, sub-bass weight, brightness, and onset density.
+
+    Uses exact native-sample waveforms for RMS and Crest Factor, and slices
+    precomputed 1D native-rate STFT/centroid/onset arrays from `TrackGrid` in
+    microseconds per candidate.
+
+    Args:
+        segment_mono: 1D mono waveform slice for the candidate loop.
+        grid: Precomputed `TrackGrid` containing cached 1D spectral/onset arrays.
+        clean_start: Global native start sample index of the candidate loop.
+        clean_end: Global native end sample index of the candidate loop.
+
+    Returns:
+        An `EnergyMetrics` dataclass populated for the candidate window.
+    """
+    sr: int = grid.sample_rate
 
     # -------------------------------------------------------------------------
     # 1. LOUDNESS (RMS dBFS) & TRANSIENT PUNCH (CREST FACTOR dB)
     # -------------------------------------------------------------------------
-    # RMS (Root-Mean-Square) measures the average continuous energy of the signal,
-    # which correlates closely with perceived loudness.
-    # Peak measures the single loudest instantaneous sample in the loop.
-    # Adding a tiny epsilon (1e-12) prevents log10(0) [-inf / undefined] on silence.
+    # Adding epsilon (1e-12) prevents log10(0) [-inf / undefined] on silence.
+    # Typical modern club drops sit around -12 to -6 dBFS; analog/vintage
+    # masters sit lower (-20 to -14 dBFS) with higher crest factors (14–18 dB).
     rms: float = float(np.sqrt(np.mean(segment_mono**2))) + 1e-12
     peak: float = float(np.max(np.abs(segment_mono))) + 1e-12
-
-    # Convert linear amplitude (0.0 to 1.0) to Decibels Full Scale (dBFS) using
-    # 20 * log10(amplitude). 0.0 dBFS is digital clipping; typical club drops sit
-    # around -12.0 to -6.0 dBFS, while quiet breakdowns sit below -18.0 dBFS.
     rms_db: float = round(float(20.0 * np.log10(rms)), 2)
-
-    # Crest Factor = Peak-to-RMS ratio in dB. It quantifies dynamic "punch" or "pop":
-    #   - Higher values (e.g., 10–14 dB): sharp, punchy transients with breathing room.
-    #   - Lower values (e.g., 4–8 dB): heavily compressed/limited "wall of sound."
-    # Caveat: A single stray digital spike can artificially inflate peak/crest_db.
     crest_db: float = round(float(20.0 * np.log10(peak / rms)), 2)
 
     # -------------------------------------------------------------------------
-    # 2. SUB-BASS WEIGHT (RATIO OF SPECTRAL ENERGY <= 120 Hz)
+    # 2. MAP GLOBAL NATIVE SAMPLES -> LOCAL STFT FRAME INDICES
     # -------------------------------------------------------------------------
-    # STFT (Short-Time Fourier Transform) slices the 1D waveform into overlapping
-    # time frames and converts each frame into frequency bins (n_fft=2048 gives
-    # ~21.5 Hz resolution per bin at 44.1 kHz). Taking np.abs() extracts magnitude.
-    mag: np.ndarray = np.abs(librosa.stft(y=segment_mono, n_fft=2048))
-
-    # Map each STFT row index to its actual frequency in Hz (0 Hz up to Nyquist sr/2).
-    freqs: np.ndarray = librosa.fft_frequencies(sr=sr, n_fft=2048)
-
-    # Acoustic power/energy is proportional to magnitude squared (mag**2).
-    # We sum energy across all frequencies, then isolate energy at or below 120 Hz
-    # (the standard club PA subwoofer crossover and mono-compatibility boundary).
-    total_energy: float = float(np.sum(mag**2)) + 1e-12
-    sub_energy: float = float(np.sum(mag[freqs <= 120.0, :] ** 2))
-
-    # Ratio (0.0 to 1.0): separates full kick/sub-bass drops (often 0.30–0.65)
-    # from beatless pads/breakdowns where the low end has been high-passed out.
-    sub_ratio: float = round(sub_energy / total_energy, 3)
-
-    # -------------------------------------------------------------------------
-    # 3. PERCEIVED BRIGHTNESS (SPECTRAL CENTROID IN Hz)
-    # -------------------------------------------------------------------------
-    # Spectral Centroid calculates the "center of mass" (weighted mean frequency)
-    # of each STFT frame, then averages across the loop:
-    #   - Lower values (~700–1900 Hz): warm, dark, filtered (Deep House, Dub Techno).
-    #   - Higher values (~2000–4000+ Hz): bright, airy, crisp hats/leads (Melodic Techno).
-    # Caveat: Heavily influenced by mastering EQ and hi-hat/ride cymbal levels.
-    centroid: float = round(
-        float(np.mean(librosa.feature.spectral_centroid(y=segment_mono, sr=sr))),
-        1,
+    # Frame-edge quantization is at most half a hop (~5.8 ms at 44.1 kHz / 512),
+    # which is < 0.05% of an 8-bar loop and statistically negligible.
+    local_start: int = max(0, clean_start - grid.slice_start_sample)
+    local_end: int = max(local_start + 1, clean_end - grid.slice_start_sample)
+    f_start: int = int(
+        librosa.samples_to_frames(local_start, hop_length=grid.native_hop_length)
+    )
+    f_end: int = max(
+        f_start + 1,
+        int(librosa.samples_to_frames(local_end, hop_length=grid.native_hop_length)),
     )
 
     # -------------------------------------------------------------------------
-    # 4. RHYTHMIC BUSYNESS (ONSET DENSITY IN ONSETS / SECOND)
+    # 3. SUB-BASS WEIGHT (<= 120 Hz) & PERCEIVED BRIGHTNESS (CENTROID Hz)
     # -------------------------------------------------------------------------
-    # onset_detect locates sudden spikes in spectral energy (drum hits, hi-hats,
-    # stabs, percussion transients). Dividing total hits by loop duration normalizes
-    # rhythmic activity so 4-bar, 8-bar, and 16-bar loops can be compared fairly:
-    #   - ~2.0–3.5 onsets/sec: sparse, spacious grooves (Minimal / Dub Techno).
-    #   - ~4.0–5.5 onsets/sec: steady driving grooves (Progressive / Melodic).
-    #   - ~5.5–8.0+ onsets/sec: dense, syncopated 16th-note percussion (Tech House).
-    onsets: np.ndarray = librosa.onset.onset_detect(y=segment_mono, sr=sr)
+    total_energy: float = float(np.sum(grid.total_power_frames[f_start:f_end])) + 1e-12
+    sub_energy: float = float(np.sum(grid.sub_power_frames[f_start:f_end]))
+    sub_ratio: float = round(sub_energy / total_energy, 3)
+
+    centroid_slice: np.ndarray = grid.centroid_frames[f_start:f_end]
+    centroid: float = (
+        round(float(np.mean(centroid_slice)), 1) if centroid_slice.size > 0 else 0.0
+    )
+
+    # -------------------------------------------------------------------------
+    # 4. RHYTHMIC BUSYNESS (O(log N) ONSET COUNT / LOOP DURATION)
+    # -------------------------------------------------------------------------
+    # `np.searchsorted` counts how many precomputed onset frames fall inside
+    # [f_start, f_end) in logarithmic time.
+    onset_count: int = int(
+        np.searchsorted(grid.onset_frames_native, f_end, side="left")
+        - np.searchsorted(grid.onset_frames_native, f_start, side="left")
+    )
     duration_sec: float = len(segment_mono) / sr
     onset_density: float = (
-        round(len(onsets) / duration_sec, 2) if duration_sec > 0.0 else 0.0
+        round(onset_count / duration_sec, 2) if duration_sec > 0.0 else 0.0
     )
 
     return EnergyMetrics(
@@ -244,6 +284,64 @@ def _compute_energy_metrics(segment_mono: np.ndarray, sr: int) -> EnergyMetrics:
         spectral_centroid_hz=centroid,
         onset_density=onset_density,
     )
+
+
+def build_harmonic_timeline(
+    candidates: list[LoopCandidateReport],
+) -> list[dict[str, Any]]:
+    """Compresses chronological clip keys into a linear run-length encoded timeline.
+
+    Consecutive candidate windows sharing the same tonal key (or consecutive
+    atonal windows) are merged into a single segment so producers and students
+    can see macro harmonic shifts, key modulations, and section-level tonal
+    gravity across the track at a glance.
+
+    Caveats:
+        - Macro Tonal Center vs. Beat-by-Beat Chords: Because each candidate is
+          an N-bar window (e.g., 8 bars) scored with Krumhansl-Schmuckler, this
+          timeline surfaces *macro harmonic shifts* (e.g., 16-bar modulations or
+          relative major/minor breakdowns), NOT individual 1-bar chord changes.
+        - Bar Indices: `start_bar` and `end_bar` represent the first and last
+          *starting bar index* of consecutive candidate windows sharing that key.
+
+    Args:
+        candidates: List of `LoopCandidateReport` objects (any ordering).
+
+    Returns:
+        List of JSON-serializable dicts ordered chronologically, each containing
+        `start_bar`, `end_bar`, `bar_count`, `start_time_sec`, `end_time_sec`,
+        `key`, and `camelot`.
+    """
+    if not candidates:
+        return []
+
+    chronological: list[LoopCandidateReport] = sorted(
+        candidates, key=lambda c: c.bar_index
+    )
+    timeline: list[dict[str, Any]] = []
+
+    for c in chronological:
+        key_label: str = c.clip_key.key if c.clip_key.is_tonal else "Atonal"
+        camelot: str = c.clip_key.camelot if c.clip_key.is_tonal else "--"
+
+        if timeline and timeline[-1]["key"] == key_label:
+            timeline[-1]["end_bar"] = c.bar_index
+            timeline[-1]["end_time_sec"] = c.end_time_sec
+            timeline[-1]["bar_count"] += 1
+        else:
+            timeline.append(
+                {
+                    "start_bar": c.bar_index,
+                    "end_bar": c.bar_index,
+                    "bar_count": 1,
+                    "start_time_sec": c.start_time_sec,
+                    "end_time_sec": c.end_time_sec,
+                    "key": key_label,
+                    "camelot": camelot,
+                }
+            )
+
+    return timeline
 
 
 def _compute_seam_metrics(
@@ -263,11 +361,9 @@ def _compute_seam_metrics(
           `harmonic_continuity` helps catch tonal mismatches, but ear-checking in
           Ableton/Marimo remains the final arbiter.
     """
-    # Distance (ms) the zero-crossing snapper pulled each cut off the ideal beat grid.
     start_offset_ms: float = round(abs(clean_start - raw_start) / sr * 1000.0, 2)
     end_offset_ms: float = round(abs(clean_end - raw_end) / sr * 1000.0, 2)
 
-    # Worst-case amplitude discontinuity across all channels when wrapping end -> start.
     wrap_jump: float = round(
         float(np.max(np.abs(audio[clean_end - 1] - audio[clean_start]))),
         4,
@@ -292,7 +388,6 @@ def _compute_seam_metrics(
     denom: float = float(np.linalg.norm(c_start) * np.linalg.norm(c_end)) + 1e-12
     harmonic_cont: float = round(float(np.dot(c_start, c_end) / denom), 3)
 
-    # Scale recommended cosine micro-fade duration to wrap-around jump severity.
     rec_fade_ms: float = (
         5.0 if wrap_jump > 0.05 else (3.0 if wrap_jump > 0.01 else 1.5)
     )
@@ -316,6 +411,7 @@ def scan_loop_candidates(
     slice_end_sec: float | None = None,
     beats_per_bar: int = 4,
     sort_by: str = "score",
+    tonal_threshold: float = 0.55,
     on_progress: Callable[[int, int], None] | None = None,
 ) -> ScanReport:
     """Exhaustively scans all complete N-bar windows in the track or specified slice.
@@ -331,15 +427,15 @@ def scan_loop_candidates(
         slice_end_sec: Optional end time in seconds. Defaults to `None` (full track).
         beats_per_bar: Time signature numerator. Defaults to `4`.
         sort_by: Output ordering: `"score"` (best first) or `"bar"` (chronological).
+        tonal_threshold: Minimum Pearson correlation to classify a track or clip
+            as tonal rather than percussive/atonal. Defaults to `0.55`.
         on_progress: Optional progress hook called as `on_progress(current, total)`
             at the start of candidate evaluation (`current=0`) and after each
-            candidate window finishes (`current=1..total`). Allows CLI spinners,
-            notebook progress bars, or UI frontends to display completion
-            percentages without coupling DSP code to a UI framework. Defaults to
-            `None`.
+            candidate window finishes (`current=1..total`). Defaults to `None`.
 
     Returns:
-        A JSON-serializable `ScanReport` containing metadata and all scored candidates.
+        A JSON-serializable `ScanReport` containing metadata (including
+        `harmonic_timeline`) and all scored candidates.
 
     Raises:
         ValueError: If `stride_bars < 1`, `sort_by` is invalid, or the slice is
@@ -350,13 +446,14 @@ def scan_loop_candidates(
     if sort_by not in ("score", "bar"):
         raise ValueError(f"sort_by must be 'score' or 'bar', got '{sort_by}'.")
 
-    # Stage 1: Compute global beat grid, downbeats, and cached chromagram once.
+    # Stage 1: Compute global beat grid, downbeats, chromagram, and native spectral frames once.
     grid: TrackGrid = analyze_track_grid(
         audio=audio,
         sr=sr,
         slice_start_sec=slice_start_sec,
         slice_end_sec=slice_end_sec,
         beats_per_bar=beats_per_bar,
+        tonal_threshold=tonal_threshold,
     )
 
     downbeats: np.ndarray = grid.downbeat_samples_native
@@ -370,13 +467,11 @@ def scan_loop_candidates(
             f"(only {len(downbeats)} downbeats detected)."
         )
 
-    # Pre-build candidate bar indices so total work is known before scoring begins.
     candidate_starts: list[int] = list(range(0, max_start_idx + 1, stride_bars))
     total_candidates: int = len(candidate_starts)
     if on_progress is not None:
         on_progress(0, total_candidates)
 
-    # Search +/- 12 ms around each ideal downbeat for a clean zero-crossing.
     snap_window: int = int(sr * 0.012)
     candidates: list[LoopCandidateReport] = []
 
@@ -407,13 +502,19 @@ def scan_loop_candidates(
             )
 
             # Slice precomputed chroma_cqt in microseconds for local Clip Key.
-            local_start_work: int = round((clean_start - grid.slice_start_sample) * (grid.work_sr / sr))
-            local_end_work: int = round((clean_end - grid.slice_start_sample) * (grid.work_sr / sr))
+            local_start_work: int = round(
+                (clean_start - grid.slice_start_sample) * (grid.work_sr / sr)
+            )
+            local_end_work: int = round(
+                (clean_end - grid.slice_start_sample) * (grid.work_sr / sr)
+            )
             f_start: int = int(librosa.samples_to_frames(local_start_work))
             f_end: int = max(f_start + 1, int(librosa.samples_to_frames(local_end_work)))
             clip_key: KeyEstimate = estimate_key_from_chroma(
-            chroma=grid.chroma_cqt[:, f_start:f_end]
+                chroma=grid.chroma_cqt[:, f_start:f_end],
+                tonal_threshold=tonal_threshold,
             )
+
             seam: SeamMetrics = _compute_seam_metrics(
                 audio=audio,
                 sr=sr,
@@ -422,7 +523,12 @@ def scan_loop_candidates(
                 clean_start=clean_start,
                 clean_end=clean_end,
             )
-            energy: EnergyMetrics = _compute_energy_metrics(segment_mono=seg_mono, sr=sr)
+            energy: EnergyMetrics = _compute_energy_metrics_fast(
+                segment_mono=seg_mono,
+                grid=grid,
+                clean_start=clean_start,
+                clean_end=clean_end,
+            )
             genre_fit = score_genre_fit(clip_bpm=clip_bpm, bars=bars, energy=energy)
 
             # Composite overall score (0-100) v0.1 heuristic:
@@ -463,7 +569,6 @@ def scan_loop_candidates(
             if on_progress is not None:
                 on_progress(idx, total_candidates)
 
-    # Assign 1-based ranks by overall_score before applying requested output order.
     ranked: list[LoopCandidateReport] = sorted(
         candidates,
         key=lambda c: c.overall_score,
@@ -491,6 +596,7 @@ def scan_loop_candidates(
         "total_complete_bars": max(0, len(downbeats) - 1),
         "total_candidates": len(final_candidates),
         "excluded_tail_sec": grid.excluded_tail_sec,
+        "harmonic_timeline": build_harmonic_timeline(candidates),
     }
 
     return ScanReport(metadata=metadata, candidates=final_candidates)

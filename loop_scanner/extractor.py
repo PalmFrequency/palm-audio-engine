@@ -3,21 +3,23 @@
 Workflow:
     1. Loads native stereo audio via `core.audio_io.load_audio`.
     2. Runs `scan_loop_candidates()` across the full track or specified slice.
-    3. Prints a scannable CLI summary table (including Detected Key, Downbeat
-       Confidence warning, and per-candidate Clip Key / Top Sub-Genre).
+    3. Prints a scannable CLI summary table, a full Global Harmonic Theory
+       Breakdown, an optional Linear Harmonic Timeline, and the Rank #1 clip's
+       harmonic breakdown if it modulates from the global key.
     4. Exports the complete `ScanReport` to JSON for visual inspection (Marimo)
        or DAW integration (Ableton-OSC).
     5. Slices and exports the Rank #1 candidate as a click-free `.wav` file
        tagged with bar index, length, exact clip BPM, and Camelot key.
-"""
 
-# TO RUN FROM PROJ ROOT: 
-# uv run python -m loop_scanner.extractor <path/to/your_track.wav>
+Usage (from project root):
+    uv run python -m loop_scanner.extractor <path/to/your_track.wav>
+"""
 
 from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -96,23 +98,62 @@ def extract_loop_from_candidate(
     )
 
 
-def print_cli_summary(report: ScanReport, top_n: int = 10) -> None:
-    """Prints track-level metadata and a scannable CLI table of top/first N loops.
+def _print_harmonic_profile(label: str, key_data: dict[str, Any]) -> None:
+    """Prints the rich static music-theory breakdown for a KeyEstimate dict.
+
+    Args:
+        label: Section header text (e.g., `"GLOBAL HARMONIC PROFILE"`).
+        key_data: Dictionary serialized from a `KeyEstimate` dataclass.
+    """
+    print(f"\n--- {label} ---")
+    if not key_data.get("is_tonal", False):
+        print(f"Summary:         {key_data.get('beginner_summary', 'Atonal / Percussive')}")
+        return
+
+    scale_notes: list[str] | tuple[str, ...] = key_data.get("scale_notes", ())
+    triads: list[str] | tuple[str, ...] = key_data.get("diatonic_triads", ())
+    sevenths: list[str] | tuple[str, ...] = key_data.get("diatonic_7ths", ())
+
+    print(
+        f"Key / Camelot:   {key_data['key']} ({key_data['camelot']}) "
+        f"[conf={key_data['confidence']:.3f}]"
+    )
+    print(f"Scale Notes:     {', '.join(scale_notes)}")
+    print(f"Scale Formula:   {key_data.get('scale_formula', '')}")
+    print(f"Key Signature:   {key_data.get('key_signature', '')}")
+    print(
+        f"Relationships:   Relative = {key_data.get('relative_key', '')} | "
+        f"Parallel = {key_data.get('parallel_key', '')}"
+    )
+    print(f"Sub-Bass (Oct1): {key_data.get('sub_bass_hz')} Hz")
+    print(f"Diatonic Triads: {' | '.join(triads)}")
+    print(f"Diatonic 7ths:   {' | '.join(sevenths)}")
+    print(f"Beginner Note:   {key_data.get('beginner_summary', '')}")
+
+
+def print_cli_summary(
+    report: ScanReport,
+    top_n: int = 10,
+    show_harmonic_timeline: bool = True,
+) -> None:
+    """Prints track-level metadata, harmonic theory breakdown, and top/first N loops.
 
     Args:
         report: Completed `ScanReport` from `scan_loop_candidates()`.
         top_n: Maximum number of candidate rows to display. Defaults to `10`.
+        show_harmonic_timeline: Whether to print the run-length encoded linear
+            harmonic timeline. Defaults to `True`.
     """
     meta: dict[str, Any] = report.metadata
-    gk: dict[str, Any] = meta["detected_key"]
+    dk: dict[str, Any] = meta["detected_key"]
     db_conf: float = float(meta["downbeat_confidence"])
 
     print("\n=== TRACK SCAN SUMMARY ===")
     print(f"Source:              {meta['source_file']}")
     print(f"Detected BPM:        {meta['detected_bpm']} BPM")
     print(
-        f"Detected Key:        {gk['key']} ({gk['camelot']}) "
-        f"[conf={gk['confidence']:.2f}, tonal={gk['is_tonal']}]"
+        f"Detected Key:        {dk['key']} ({dk['camelot']}) "
+        f"[conf={dk['confidence']:.2f}, tonal={dk['is_tonal']}]"
     )
     conf_warn: str = " [!] Low confidence — verify Beat 1 by ear" if db_conf < 0.15 else ""
     print(f"Downbeat Confidence: {db_conf:.3f}{conf_warn}")
@@ -121,8 +162,27 @@ def print_cli_summary(report: ScanReport, top_n: int = 10) -> None:
         f"(excluded tail: {meta['excluded_tail_sec']:.2f}s)"
     )
 
+    # Print rich music-theory breakdown for the global track key.
+    _print_harmonic_profile("GLOBAL HARMONIC PROFILE", dk)
+
+    # Optional linear macro-harmonic timeline (run-length encoded by starting bar).
+    if show_harmonic_timeline and meta.get("harmonic_timeline"):
+        print("\n--- HARMONIC TIMELINE (Linear) ---")
+        for seg in meta["harmonic_timeline"]:
+            bars_str: str = (
+                f"Bar {seg['start_bar']}"
+                if seg["start_bar"] == seg["end_bar"]
+                else f"Bars {seg['start_bar']}–{seg['end_bar']}"
+            )
+            cam: str = f" ({seg['camelot']})" if seg["camelot"] != "--" else ""
+            print(
+                f"  {bars_str:<13} [{seg['start_time_sec']:>6.1f}s – {seg['end_time_sec']:>6.1f}s]  "
+                f"{seg['key']}{cam}"
+            )
+
+    # Widened Key column (<18) to cleanly fit dual enharmonic names (e.g. "1A G# / Ab minor").
     header: str = (
-        f"{'Rank':<5} {'Bar':<5} {'Start(s)':<9} {'BPM':<7} {'Key':<12} "
+        f"{'Rank':<5} {'Bar':<5} {'Start(s)':<9} {'BPM':<7} {'Key':<18} "
         f"{'Score':<6} {'RMS(dB)':<8} {'Fade':<6} {'Top Sub-Genre'}"
     )
     print("\n" + header)
@@ -143,22 +203,33 @@ def print_cli_summary(report: ScanReport, top_n: int = 10) -> None:
             f"{candidate.bar_index:<5} "
             f"{candidate.start_time_sec:<9.2f} "
             f"{candidate.clip_bpm:<7.2f} "
-            f"{key_col:<12} "
+            f"{key_col:<18} "
             f"{candidate.overall_score:<6.1f} "
             f"{candidate.energy.rms_db:<8.1f} "
             f"{candidate.seam.recommended_fade_ms:<6.1f} "
             f"{top_genre} ({breakdown.overall_score:.0f}%)"
         )
 
+    # If Rank #1 has a different tonal key than the global track key, print its breakdown too.
+    if report.candidates:
+        winner = min(report.candidates, key=lambda c: c.rank)
+        if winner.clip_key.is_tonal and winner.clip_key.key != dk.get("key"):
+            _print_harmonic_profile(
+                f"RANK #1 CLIP HARMONIC PROFILE (Bar {winner.bar_index})",
+                asdict(winner.clip_key),
+            )
+
 
 if __name__ == "__main__":
     # --- User-Configurable Scan Parameters ---
-    target_bars: int = 2
-    stride_bars: int = 1                # 1 = exhaustive every-bar; 4 = 4-bar phrases
-    slice_start_sec: float = 0.0        # Start of analyzed window in seconds
-    slice_end_sec: float | None = None  # None = scan through end of track
-    sort_by: str = "score"              # "score" (best first) or "bar" (chronological)
-    top_n_display: int = 10             # Rows printed in terminal summary table
+    target_bars: int = 8                 # Desired loop length in bars (e.g., 2, 4, 8, 16)
+    stride_bars: int = 1                 # 1 = exhaustive every-bar; 4 = 4-bar phrases
+    slice_start_sec: float = 0.0         # Start of analyzed window in seconds
+    slice_end_sec: float | None = None   # None = scan through end of track
+    sort_by: str = "score"               # "score" (best first) or "bar" (chronological)
+    tonal_threshold: float = 0.42        # Lowered from 0.55 for analog/percussive dance tracks
+    show_harmonic_timeline: bool = True  # Toggle linear harmonic timeline in terminal output
+    top_n_display: int = 10              # Rows printed in terminal summary table
 
     filepath: Path | None = (
         Path(sys.argv[1]) if len(sys.argv) > 1 else pick_audio_file()
@@ -172,12 +243,6 @@ if __name__ == "__main__":
     with TerminalSpinner(message=f"Loading '{filepath.name}'"):
         y, sr = load_audio(file_path=filepath, mono=False)
 
-    # Run loop candidate scanning inside a context-managed TerminalSpinner.
-    # Passing `spinner.update` injects a thread-safe `(current, total) -> None`
-    # callback into `scan_loop_candidates()`:
-    #   - Phase 1 (Beat/Downbeat detection): Displays elapsed timer `[0.8s]`.
-    #   - Phase 2 (Candidate scoring loop): Transitions to `45.0% (90/200) [2.1s]`.
-    #   - Exit: Replaces the line with `✓ Scanning all 8-bar candidates (4.35s)`.
     report: ScanReport
     with TerminalSpinner(
         message=f"Scanning all {target_bars}-bar candidates"
@@ -191,12 +256,16 @@ if __name__ == "__main__":
             slice_start_sec=slice_start_sec,
             slice_end_sec=slice_end_sec,
             sort_by=sort_by,
+            tonal_threshold=tonal_threshold,
             on_progress=spinner.update,
         )
 
-
-    # 1. Print immediate terminal feedback.
-    print_cli_summary(report=report, top_n=top_n_display)
+    # 1. Print immediate terminal feedback + harmonic theory breakdown.
+    print_cli_summary(
+        report=report,
+        top_n=top_n_display,
+        show_harmonic_timeline=show_harmonic_timeline,
+    )
 
     # 2. Export the complete JSON report for Marimo visualization or Ableton-OSC.
     export_dir: Path = Path("exports")
@@ -210,6 +279,10 @@ if __name__ == "__main__":
         f"\nSaved full JSON report ({len(report.candidates)} candidates) to: "
         f"{json_path.resolve()}"
     )
+
+    if not report.candidates:
+        print("No valid loop candidates found to export.")
+        sys.exit(0)
 
     # 3. Export the #1 ranked candidate as a click-free WAV clip tagged with BPM & Key.
     winner: LoopCandidateReport = min(report.candidates, key=lambda c: c.rank)
@@ -230,4 +303,7 @@ if __name__ == "__main__":
     )
     wav_path: Path = export_dir / wav_name
     save_audio(file_path=wav_path, audio=result.audio_slice, sr=sr)
-    print(f"Exported Rank #1 clip (Bar {winner.bar_index}, {result.clip_key}) to: {wav_path.resolve()}")
+    print(
+        f"Exported Rank #1 clip (Bar {winner.bar_index}, {result.clip_key}) to: "
+        f"{wav_path.resolve()}"
+    )
